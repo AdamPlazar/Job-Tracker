@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Job • JobTracker</title>
+
+  <link rel="stylesheet" href="/css/style.css" />
+  <!-- FullCalendar v6 (global build) -->
+  <link href="/calendar/core/index.css" rel="stylesheet" />
+  <link href="/calendar/daygrid/index.css" rel="stylesheet" />
+  <script src="/calendar/core/index.global.min.js"></script>
+  <script src="/calendar/daygrid/index.global.min.js"></script>
+</head>
+<body>
+  <header class="header shadow-sm border-b">
+    <div class="container flex justify-between items-center py-4">
+      <a href="/" class="brand">JobTracker</a>
+      <a href="/logout" class="logout">Logout</a>
+    </div>
+  </header>
+
+  <main class="container py-8">
+    <div id="job-content">Loading job...</div>
+  </main>
+
+  <script>
+    (function () {
+      const el = document.getElementById('job-content');
+      if (!el) return;
+
+      const urlParams = new URLSearchParams(window.location.search);
+      const jobId = urlParams.get('id');
+      if (!jobId) { el.innerHTML = '<p class="text-red-600">No job ID.</p>'; return; }
+
+      const todayYMD = () => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+      };
+      const sameMonth = (d, ref) =>
+        d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth();
+      const parseDate = (v) => (v ? new Date(v) : null);
+
+      let sessions = [];
+      let currentJob = null;
+
+      function renderShell(job) {
+        const isManual = (job.trackMode === 'manual');
+        const isTimer  = (job.trackMode === 'timer');
+
+        el.innerHTML = `
+          <div class="p-6 bg-white rounded-xl shadow">
+            <h1 class="font-bold text-2xl">${job.company}</h1>
+            <p class="hour-rate text-gray-600 mt-2">${job.hourlyRate}€/hr </p>
+
+            <!-- Input row (manual only) -->
+            ${isManual ? `
+            <div class="mt-6 grid" style="grid-template-columns: 149px 0.1fr 0fr;gap: .75rem;">
+              <input id="sessDate" type="date" value="${todayYMD()}" />
+              <input id="sessHours" type="number" step="0.01" min="0" placeholder="Hours (e.g., 2.5)" />
+              <button id="addHoursBtn" class="btn btn-primary">Add Hours</button>
+            </div>
+            ` : ''}
+
+            <!-- Timer row (timer only) -->
+            ${isTimer ? `
+            <div class="mt-6 flex items-center" style="gap:.5rem;">
+              <button id="startBtn" class="btn btn-success">Start</button>
+              <button id="stopBtn" class="btn btn-danger" disabled>Stop</button>
+              <span id="timerLabel" class="text-gray-600">Timer idle</span>
+            </div>
+            ` : ''}
+
+            <!-- Calendar -->
+            <div class="mt-8">
+              <div id="calendar"></div>
+            </div>
+
+            <!-- This month summary -->
+            <div class="mt-6 p-4 bg-gray-50 rounded-lg">
+              <div class="text-gray-700">
+                <strong>This month:</strong> <span id="monthTotal">0</span> h
+              </div>
+              <div class="text-gray-700 mt-1">
+                <strong>Estimated pay:</strong> €<span id="monthAmount">0.00</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      async function fetchJob() {
+        const res = await fetch(`/api/jobs/${jobId}`, { credentials: 'include' });
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Job ${res.status}`);
+        return res.json();
+      }
+      async function fetchSessions() {
+        const res = await fetch(`/api/sessions/${jobId}`, { credentials: 'include' });
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Sessions ${res.status}`);
+        return res.json();
+      }
+      async function createSession(payload) {
+        const res = await fetch('/api/sessions', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(payload).toString()
+        });
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Create ${res.status}`);
+        return res.json();
+      }
+
+      function toEvents(sess) {
+        return sess.map(s => {
+          const d = parseDate(s.date) || new Date();
+          return { title: `${s.hours}h`, start: d.toISOString().slice(0,10), allDay: true };
+        });
+      }
+      function renderCalendar() {
+        const calendarEl = document.getElementById('calendar');
+        calendarEl.innerHTML = '';
+        const calendar = new FullCalendar.Calendar(calendarEl, {
+          initialView: 'dayGridMonth',
+          height: 'auto',
+          events: toEvents(sessions)
+        });
+        calendar.render();
+      }
+      function renderMonthTotal() {
+        const now = new Date();
+        const total = sessions.reduce((sum, s) => {
+          const d = parseDate(s.date) || new Date();
+          return sameMonth(d, now) ? sum + (parseFloat(s.hours) || 0) : sum;
+        }, 0);
+        const hoursRounded = Math.round(total * 100) / 100;
+        document.getElementById('monthTotal').textContent = hoursRounded.toString();
+
+        const rate = parseFloat(currentJob?.hourlyRate) || 0;
+        const amount = Math.round(hoursRounded * rate * 100) / 100;
+        document.getElementById('monthAmount').textContent = amount.toFixed(2);
+      }
+
+      // Timer state (only used when trackMode=timer). We guard all DOM access.
+      const timerKey = (id) => `jobtimer_${id}`;
+      let ticking = false, startAt = null, tickInterval = null;
+
+      function loadTimerState() {
+        const raw = localStorage.getItem(timerKey(jobId));
+        if (raw) {
+          const { startAt: t } = JSON.parse(raw);
+          if (t) { startAt = new Date(t); ticking = true; }
+        }
+      }
+      function saveTimerState() { localStorage.setItem(timerKey(jobId), JSON.stringify({ startAt })); }
+      function clearTimerState() { localStorage.removeItem(timerKey(jobId)); }
+
+      function updateTimerLabel() {
+        const lbl = document.getElementById('timerLabel');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        if (!lbl || !startBtn || !stopBtn) return; // not in timer mode
+
+        if (!ticking || !startAt) {
+          lbl.textContent = 'Timer idle';
+          startBtn.disabled = false; stopBtn.disabled = true; return;
+        }
+        const ms = Date.now() - startAt.getTime();
+        const hours = ms / 3600000;
+        lbl.textContent = `Running: ${hours.toFixed(2)} h`;
+        startBtn.disabled = true; stopBtn.disabled = false;
+      }
+      function startTimer() {
+        const startBtn = document.getElementById('startBtn');
+        if (!startBtn) return; // not in timer mode
+        if (ticking) return;
+        startAt = new Date(); ticking = true; saveTimerState(); updateTimerLabel();
+        tickInterval = setInterval(updateTimerLabel, 1000);
+      }
+      async function stopTimer() {
+        const stopBtn = document.getElementById('stopBtn');
+        if (!stopBtn) return; // not in timer mode
+        if (!ticking || !startAt) return;
+        const ms = Date.now() - startAt.getTime();
+        const hours = Math.max(0, ms / 3600000);
+        ticking = false; clearInterval(tickInterval); tickInterval = null;
+        try {
+          await createSession({ jobId, hours: hours.toFixed(2), date: todayYMD() });
+          sessions = await fetchSessions();
+          renderCalendar(); renderMonthTotal();
+        } catch (e) {
+          console.error('Timer save failed:', e);
+          alert('Failed to save timer session: ' + e.message);
+        } finally {
+          startAt = null; clearTimerState(); updateTimerLabel();
+        }
+      }
+
+      function wireInputs() {
+        // Manual mode controls
+        const addBtn = document.getElementById('addHoursBtn');
+        if (addBtn) {
+          addBtn.addEventListener('click', async () => {
+            const date = document.getElementById('sessDate').value || todayYMD();
+            const hoursStr = document.getElementById('sessHours').value;
+            const hours = parseFloat(hoursStr);
+            if (!hours || hours <= 0) { alert('Enter a positive number of hours'); return; }
+            try {
+              await createSession({ jobId, hours: hours.toString(), date });
+              document.getElementById('sessHours').value = '';
+              sessions = await fetchSessions();
+              renderCalendar(); renderMonthTotal();
+            } catch (e) {
+              console.error('Add hours failed:', e);
+              alert('Failed to add hours: ' + e.message);
+            }
+          });
+        }
+        // Timer mode controls
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn  = document.getElementById('stopBtn');
+        if (startBtn && stopBtn) {
+          startBtn.addEventListener('click', startTimer);
+          stopBtn.addEventListener('click', stopTimer);
+        }
+      }
+
+      async function init() {
+        try {
+          const job = await fetchJob();
+          currentJob = job;
+          renderShell(job);
+          sessions = await fetchSessions();
+          renderCalendar();
+          renderMonthTotal();
+          wireInputs();
+
+          // Only load/update timer state in timer mode
+          if (job.trackMode === 'timer') {
+            loadTimerState();
+            updateTimerLabel();
+            if (ticking && !tickInterval) tickInterval = setInterval(updateTimerLabel, 1000);
+          }
+        } catch (err) {
+          console.error('Load error:', err);
+          el.innerHTML = `
+            <div class="p-6 bg-gray-50 rounded-lg">
+              <p class="text-red-600 font-bold">ERROR: ${err.message}</p>
+              <p class="text-muted">Open DevTools → Network and check /api/jobs/${jobId}</p>
+            </div>`;
+        }
+      }
+      init();
+    })();
+  </script>
+</body>
+</html>

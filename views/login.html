@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Login • JobTracker</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <header class="header shadow-sm border-b">
+    <div class="container flex justify-between items-center py-4">
+      <h1 class="brand">JobTracker</h1>
+    </div>
+  </header>
+
+  <main class="container py-8">
+    <div class="card" style="max-width:480px;margin:0 auto;">
+      <h2 class="mb-6">Sign in</h2>
+      <form id="loginForm">
+        <div class="input-group">
+          <label>Email</label>
+          <input name="email" type="email" placeholder="you@example.com" required />
+        </div>
+        <div class="input-group">
+          <label>Password</label>
+          <input name="password" type="password" placeholder="••••••••" required />
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:100%;">Login</button>
+      </form>
+
+      <div class="text-center mt-3">
+        <button id="openRegisterBtn" class="btn" style="width:100%; background:#f1f5f9;">Create account</button>
+      </div>
+
+      <p id="loginError" class="text-red-600 mt-3 hidden"></p>
+    </div>
+  </main>
+
+  <!-- Register Modal -->
+  <div id="registerModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="flex justify-between items-center mb-6">
+        <h2 class="text-xl font-bold">Create your account</h2>
+        <button id="closeRegisterBtn" class="close" aria-label="Close">&times;</button>
+      </div>
+
+      <form id="registerForm">
+        <div class="input-group">
+          <label>Full name (optional)</label>
+          <input name="name" type="text" placeholder="Jane Doe" />
+        </div>
+        <div class="input-group">
+          <label>Email</label>
+          <input name="email" type="email" placeholder="you@example.com" required />
+        </div>
+        <div class="input-group">
+          <label>Password</label>
+          <input name="password" type="password" placeholder="At least 8 characters" minlength="8" required />
+        </div>
+        <div class="input-group">
+          <label>Confirm password</label>
+          <input name="confirm" type="password" placeholder="Re-enter password" minlength="8" required />
+        </div>
+
+        <button class="btn btn-primary" type="submit" style="width:100%;">Register</button>
+        <p id="registerError" class="text-red-600 mt-3 hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    // ----- Login -----
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const payload = { email: fd.get('email'), password: fd.get('password') };
+      const err = document.getElementById('loginError');
+      err.classList.add('hidden'); err.textContent = '';
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Login failed (${res.status})`);
+        location.href = '/';
+      } catch (e2) {
+        err.textContent = e2.message;
+        err.classList.remove('hidden');
+      }
+    });
+
+    // ----- Register modal open/close -----
+    const registerModal = document.getElementById('registerModal');
+    const openRegisterBtn = document.getElementById('openRegisterBtn');
+    const closeRegisterBtn = document.getElementById('closeRegisterBtn');
+
+    function openRegister() { registerModal.classList.remove('hidden'); }
+    function closeRegister() { registerModal.classList.add('hidden'); }
+
+    openRegisterBtn.addEventListener('click', openRegister);
+    closeRegisterBtn.addEventListener('click', closeRegister);
+    registerModal.addEventListener('click', (e) => { if (e.target === registerModal) closeRegister(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRegister(); });
+
+    // ----- Register submit -----
+    document.getElementById('registerForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const name = (fd.get('name') || '').trim();
+      const email = fd.get('email');
+      const password = fd.get('password');
+      const confirm = fd.get('confirm');
+
+      const err = document.getElementById('registerError');
+      err.classList.add('hidden'); err.textContent = '';
+
+      if (password !== confirm) {
+        err.textContent = 'Passwords do not match.';
+        err.classList.remove('hidden');
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, email, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Register failed (${res.status})`);
+
+        // If your register route sets the login cookie, redirect:
+        location.href = '/';
+
+        // If it doesn't, you can auto-login here instead:
+        // const login = await fetch('/api/auth/login', {
+        //   method: 'POST',
+        //   credentials: 'include',
+        //   headers: { 'Content-Type': 'application/json' },
+        //   body: JSON.stringify({ email, password })
+        // });
+        // if (login.ok) location.href = '/'; else { throw new Error('Registered but auto-login failed'); }
+
+      } catch (e2) {
+        err.textContent = e2.message;
+        err.classList.remove('hidden');
+      }
+    });
+  </script>
+</body>
+</html>
